@@ -72,7 +72,7 @@ def retrieve_recency(
     return results
 
 
-RECENCY_KEYWORDS = ["latest", "update", "최근", "최신", "속보", "update", "up-to-date"]
+RECENCY_KEYWORDS = ["latest", "update", "최근", "최신", "속보", "요즘", "오늘", "up-to-date", "new"]
 
 
 def needs_latest(query: str) -> bool:
@@ -99,4 +99,62 @@ def retrieve_agent(
         return retrieve_recency(query_emb, doc_embs, docs, recency_scores, alpha, top_k)
     else:
         return retrieve_baseline(query_emb, doc_embs, docs, top_k)
+
+
+# Query-aware Re-ranking을 위한 설정
+ALPHA_HIGH = 0.7   # 최신성 쿼리일 때 recency 가중치
+ALPHA_LOW = 0.1    # 일반 쿼리일 때 recency 가중치
+
+
+def retrieve_query_aware_rerank(
+    query: str,
+    query_emb: np.ndarray,
+    doc_embs: np.ndarray,
+    docs: List[NewsDoc],
+    recency_scores: np.ndarray,
+    top_k: int = TOP_K,
+    candidate_k: int = 30,
+) -> List[RankedResult]:
+    """
+    Query-aware Re-ranking 전략:
+    1단계: Dense retrieval로 Top-N 후보 가져오기
+    2단계: 쿼리 의도 분석 (최신성 키워드 탐지)
+    3단계: 의도에 따라 alpha를 동적으로 조절하여 재정렬
+    
+    - '최근/최신/요즘' 등 → alpha를 높여서 recency 강하게 반영
+    - 일반 쿼리 → alpha를 낮춰서 유사도 위주
+    """
+    # 1단계: 코사인 유사도 계산
+    cos = cosine_similarity(query_emb.reshape(1, -1), doc_embs)[0]
+    
+    # 후보 풀 가져오기 (candidate_k개)
+    candidate_idxs = np.argsort(-cos)[:candidate_k]
+    
+    # 2단계: 쿼리 의도 분석
+    if needs_latest(query):
+        alpha = ALPHA_HIGH  # 최신성 강조
+    else:
+        alpha = ALPHA_LOW   # 유사도 위주
+    
+    # 3단계: 후보들에 대해 최종 점수 계산 및 재정렬
+    candidate_scores = []
+    for idx in candidate_idxs:
+        final_score = cos[idx] + alpha * recency_scores[idx]
+        candidate_scores.append((idx, final_score, cos[idx], recency_scores[idx]))
+    
+    # 최종 점수로 정렬
+    candidate_scores.sort(key=lambda x: -x[1])
+    
+    # Top-K 반환
+    results = []
+    for idx, final_score, sim, rec_score in candidate_scores[:top_k]:
+        results.append(
+            RankedResult(
+                doc=docs[idx],
+                score=float(final_score),
+                sim=float(sim),
+                recency_score=float(rec_score),
+            )
+        )
+    return results
 
